@@ -42,9 +42,19 @@ async function main() {
     if (await assets.getAttribute('open') === null) await summary.click();
     const firstDownload = assets.locator('a[href*="/releases/download/"]').first();
     await firstDownload.waitFor({ state: 'visible', timeout: 20000 });
+    const counters = assets.locator('.githubdownloadscounter:visible');
+    await counters.first().waitFor({ state: 'visible', timeout: 20000 });
+    const liveRows = await counters.evaluateAll(nodes => nodes.map(counter => ({
+      asset: counter.closest('.Box-row')?.querySelector('a[href*="/releases/download/"]')?.textContent.trim(),
+      downloads: counter.textContent.trim(),
+    })));
+    assert(liveRows.some(row => row.asset && /^\d[\d,. ]*$/.test(row.downloads)),
+      'Expected a numeric count attached to a live downloadable asset');
+    console.log('Live download counters:', JSON.stringify(liveRows));
+
     // Capture the whole panel instead of a viewport that can cut off the rows.
     await assets.screenshot({
-      path: join(screenshots, 'live-github-release.png'),
+      path: join(screenshots, 'live-github-release-with-counters.png'),
       animations: 'disabled',
     });
     const visibleCounters = assets.locator('.githubdownloadscounter:visible');
