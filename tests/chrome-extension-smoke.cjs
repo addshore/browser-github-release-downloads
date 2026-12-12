@@ -47,6 +47,8 @@ async function main() {
       path: join(screenshots, 'live-github-release.png'),
       animations: 'disabled',
     });
+    const visibleCounters = assets.locator('.githubdownloadscounter:visible');
+    console.log('Visible counters in the live screenshot:', await visibleCounters.count());
     await live.close();
     console.log('Built extension injected on a live GitHub release page');
 
