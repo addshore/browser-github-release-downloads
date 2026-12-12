@@ -33,16 +33,20 @@ async function main() {
     assert(response?.ok(), 'Public GitHub release page returned HTTP ' + response?.status());
     await live.locator('script[src^="chrome-extension://"][src$="/scripts/injected.js"]')
       .waitFor({ state: 'attached', timeout: 10000 });
-    // Bring the release assets into view when GitHub exposes that heading, without
-    // making the live check depend on GitHub's presentation.
-    const assets = live.getByText('Assets', { exact: true }).first();
-    try {
-      await assets.scrollIntoViewIfNeeded({ timeout: 5000 });
-    } catch (error) {
-      if (error.name !== 'TimeoutError') throw error;
-      console.warn('Could not focus the live release assets; capturing the page as shown');
-    }
-    await live.screenshot({ path: join(screenshots, 'live-github-release.png'), animations: 'disabled' });
+    // Scrolling the heading into view isn't enough: GitHub can load the rows lazily.
+    const assets = live.locator('details').filter({
+      has: live.locator('summary').filter({ hasText: /\bAssets\b/ }),
+    }).first();
+    const summary = assets.locator('summary').first();
+    await summary.scrollIntoViewIfNeeded({ timeout: 10000 });
+    if (await assets.getAttribute('open') === null) await summary.click();
+    const firstDownload = assets.locator('a[href*="/releases/download/"]').first();
+    await firstDownload.waitFor({ state: 'visible', timeout: 20000 });
+    // Capture the whole panel instead of a viewport that can cut off the rows.
+    await assets.screenshot({
+      path: join(screenshots, 'live-github-release.png'),
+      animations: 'disabled',
+    });
     await live.close();
     console.log('Built extension injected on a live GitHub release page');
 
