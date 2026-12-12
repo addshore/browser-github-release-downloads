@@ -2,13 +2,10 @@
 
 (async () => {
   try {
-    // URL patterns to check against
-    const releasesUrlPattern = new URLPattern({pathname: '/:user/:repo/releases*'});
-    const repositoryUrlPattern = new URLPattern({pathname: '/:user/:repo'});
-    // URL → count
-    const downloadMap = new Map();
-    // Downloads of every asset of every release
-    let totalDownloads = 0;
+    const repositoryMeta = 'meta[name="octolytics-dimension-repository_nwo"]';
+    let activeRepository = null;
+    let activeRequest = null;
+    let releaseData = null;
 
     /**
      * Override the pushState method on page load to detect dynamic page loads.
@@ -26,22 +23,21 @@
     }
 
     /**
-     * Check if url matches that of a release page or of the repository home page.
+     * Extract the repository identity from supported GitHub paths, ignoring query/hash.
      */
-    function checkUrlPattern(url) {
-      try {
-        const parsedUrl = new URL(url);
-        if (!releasesUrlPattern.test(parsedUrl) && !repositoryUrlPattern.test(parsedUrl)) {
-          return false;
-        }
-      } catch (e) {
-        // Invalid URL format
-        return false;
-      }
+    function getRepository(url) {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.origin !== 'https://github.com') return null;
 
-      // Only repository pages expose the repository name, without it a path such as
-      // /settings/profile would be taken for a repository and hit the API for nothing.
-      return Boolean(document.querySelector('meta[name="octolytics-dimension-repository_nwo"]'));
+      const [, owner, repo, section] = parsedUrl.pathname.replace(/\/+$/, '').split('/');
+      if (!owner || !repo || (section && section !== 'releases')) return null;
+      try {
+        const parts = [decodeURIComponent(owner), decodeURIComponent(repo)];
+        if (!parts.every((part) => /^[\w.-]+$/.test(part))) return null;
+        return parts.join('/').toLowerCase();
+      } catch {
+        return null;
+      }
     }
 
     /**
@@ -59,14 +55,10 @@
      * Build download map: URL → count if on release page.
      * Every page of releases is requested so that the total is not limited to the first 30 releases.
      */
-    async function getReleaseUrls() {
-      // Build GitHub API URL from current document URL
-      let apiUrl = document.URL
-        .replace('//github.com', '//api.github.com/repos')
-        .split('/releases')[0]
-        .concat('/releases?per_page=100');
-
-      totalDownloads = 0;
+    async function getReleaseUrls(repository) {
+      let apiUrl = `https://api.github.com/repos/${repository}/releases?per_page=100`;
+      const downloadMap = new Map();
+      let totalDownloads = 0;
 
       while (apiUrl) {
         const response = await fetch(apiUrl);
@@ -87,6 +79,7 @@
 
         apiUrl = getNextPageUrl(response.headers.get('Link'));
       }
+      return {downloadMap, totalDownloads};
     }
 
     /**
@@ -102,7 +95,7 @@
 
         for (const link of scope.querySelectorAll('h2 a[href]')) {
           try {
-            if (new URL(link.href).pathname.endsWith('/releases')) return link.parentElement;
+            if (new URL(link.href).pathname.toLowerCase() === `/${activeRepository}/releases`) return link.parentElement;
           } catch (e) {
             // Invalid URL format
           }
@@ -115,21 +108,21 @@
     /**
      * Display the downloads of all releases next to the "Releases" heading of the sidebar.
      */
-    function processTotalDownloads() {
+    function processTotalDownloads(totalDownloads) {
       if (totalDownloads <= 0) return;
 
       const count = totalDownloads.toLocaleString();
-      const existing = document.querySelector('.githubdownloadstotal');
+      const heading = getReleasesHeading();
+      if (!heading) return;
+
+      const existing = heading.querySelector('.githubdownloadstotal');
       if (existing) {
         // Only write when the value changed, otherwise this observer callback would re-trigger itself.
-        if (existing.textContent !== count) {
-          existing.textContent = count;
+        if (existing.lastChild.textContent !== count) {
+          existing.lastChild.textContent = count;
         }
         return;
       }
-
-      const heading = getReleasesHeading();
-      if (!heading) return;
 
       const dwnCount = document.createElement('span');
       dwnCount.className = 'githubdownloadstotal';
@@ -146,7 +139,7 @@
     /**
      * Processes all anchor tags, injecting download counts where applicable.
      */
-    function processAnchors() {
+    function processAnchors(downloadMap) {
       const anchors = document.getElementsByTagName('a');
       for (const el of anchors) {
         if (el.dataset.downloadProcessed) continue; // skip if already handled
@@ -180,47 +173,58 @@
       }
     }
 
-    /**
-     * Observes DOM changes to handle dynamically loaded assets.
-     */
-    function observeDOM() {
-      const observer = new MutationObserver(() => {
-        processAnchors();
-        processTotalDownloads();
-      });
-      // GitHub replaces the body while navigating: watching the document element keeps the
-      // observer alive, watching the body would leave it attached to a detached element.
-      observer.observe(document.documentElement, {childList: true, subtree: true});
+    function updatePage() {
+      const repository = getRepository(window.location.href);
+      if (repository !== activeRepository) {
+        activeRepository = repository;
+        activeRequest = null;
+        releaseData = null;
+
+        for (const badge of document.querySelectorAll('.githubdownloadscounter, .githubdownloadstotal')) {
+          badge.remove();
+        }
+        for (const anchor of document.querySelectorAll('a[data-download-processed]')) {
+          delete anchor.dataset.downloadProcessed;
+        }
+      }
+
+      // During client-side navigation the URL and GitHub's metadata may update at
+      // different times. Wait for them to agree before loading or rendering.
+      const meta = document.querySelector(repositoryMeta);
+      if (!repository || meta?.content?.toLowerCase() !== repository) return;
+
+      if (releaseData) {
+        processAnchors(releaseData.downloadMap);
+        processTotalDownloads(releaseData.totalDownloads);
+      } else if (!activeRequest) {
+        const request = getReleaseUrls(repository);
+        activeRequest = request;
+        request.then((data) => {
+          if (request !== activeRequest) return;
+          releaseData = data;
+          updatePage();
+        }).catch((err) => {
+          if (request === activeRequest) console.error('[GitHub Release Downloads] Error:', err);
+        });
+      }
     }
 
-    // Script entry point
     hookPushState();
 
-    // If releases page is dynamically loaded
-    window.addEventListener('pushStateChange', async (event) => {
-      const {newUrl} = event.detail;
-      if (checkUrlPattern(newUrl)) {
-        await getReleaseUrls();
-        processAnchors();
-        processTotalDownloads();
-        observeDOM();
-      }
-    });
-
-    // The content script runs at document_start, before GitHub parses the meta tags that tell a
-    // repository page apart: wait for the document to be parsed before checking the url.
     if (document.readyState === 'loading') {
       await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, {once: true}));
     }
 
-    // If releases page is reloaded or directly loaded
-    if (checkUrlPattern(window.location.href)) {
-      await getReleaseUrls();
-      processAnchors();
-      processTotalDownloads();
-      observeDOM();
-    }
-
+    // GitHub replaces the body while navigating; keep a single observer on the
+    // root. Watch the repository meta attribute as well as replaced markup.
+    new MutationObserver(updatePage).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['content'],
+    });
+    window.addEventListener('pushStateChange', updatePage);
+    updatePage();
   } catch (err) {
     console.error('[GitHub Release Downloads] Error:', err);
   }
