@@ -1,0 +1,40 @@
+name: Chrome extension smoke test
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  chrome-extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm run build -- chrome
+      - name: Install Chromium test runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/chrome-smoke" --no-save --no-package-lock playwright@1.66.0
+          "$RUNNER_TEMP/chrome-smoke/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Load and test the packaged extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(packages/*.chrome.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one Chrome ZIP, found ${#packages[@]}" >&2
+            exit 1
+          fi
+          extension=$(mktemp -d "$RUNNER_TEMP/chrome-extension.XXXXXX")
+          unzip -q "${packages[0]}" -d "$extension"
+          NODE_PATH="$RUNNER_TEMP/chrome-smoke/node_modules" node tests/chrome-extension-smoke.cjs "$extension"
