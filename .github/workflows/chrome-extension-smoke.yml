@@ -37,4 +37,12 @@ jobs:
           fi
           extension=$(mktemp -d "$RUNNER_TEMP/chrome-extension.XXXXXX")
           unzip -q "${packages[0]}" -d "$extension"
-          NODE_PATH="$RUNNER_TEMP/chrome-smoke/node_modules" node tests/chrome-extension-smoke.cjs "$extension"
+          NODE_PATH="$RUNNER_TEMP/chrome-smoke/node_modules" node tests/chrome-extension-smoke.cjs "$extension" "$RUNNER_TEMP/chrome-smoke-screenshots"
+      - name: Upload smoke test screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: chrome-extension-smoke-screenshots
+          path: ${{ runner.temp }}/chrome-smoke-screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 14
