@@ -15,6 +15,19 @@ const liveSamples = [
 async function captureLiveRelease(context, screenshots, label, liveUrl) {
   // Confirm that the actual built package injects its script on a public release page.
   const live = await context.newPage();
+  live.on('console', message => {
+    if (message.text().includes('[GitHub Release Downloads]')) console.log(label, message.text());
+  });
+  live.on('response', response => {
+    if (response.url().startsWith('https://api.github.com/repos/')) {
+      console.log(label, 'release API:', response.status(), response.url());
+    }
+  });
+  live.on('requestfailed', request => {
+    if (request.url().startsWith('https://api.github.com/repos/')) {
+      console.log(label, 'release API request failed:', request.failure()?.errorText);
+    }
+  });
   const response = await live.goto(liveUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
   assert(response?.ok(), 'Public GitHub release page returned HTTP ' + response?.status());
   await live.locator('script[src^="chrome-extension://"][src$="/scripts/injected.js"]')
@@ -28,6 +41,12 @@ async function captureLiveRelease(context, screenshots, label, liveUrl) {
   if (await assets.getAttribute('open') === null) await summary.click();
   const firstDownload = assets.locator('a[href*="/releases/download/"]').first();
   await firstDownload.waitFor({ state: 'visible', timeout: 20000 });
+  console.log(label, 'repository metadata and first asset:', await live.evaluate(() => ({
+    url: location.href,
+    repositoryMeta: [...document.querySelectorAll('meta[name="octolytics-dimension-repository_nwo"]')]
+      .map(meta => meta.content),
+    firstAsset: document.querySelector('a[href*="/releases/download/"]')?.getAttribute('href'),
+  })));
   const counters = assets.locator('.githubdownloadscounter:visible');
   await counters.first().waitFor({ state: 'visible', timeout: 20000 });
   const liveRows = await counters.evaluateAll(nodes => nodes.map(counter => ({
